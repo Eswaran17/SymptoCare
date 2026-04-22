@@ -1,0 +1,222 @@
+﻿using Newtonsoft.Json.Linq;
+using RestSharp;
+using System;
+using System.Collections.Generic;
+using System.Configuration;
+using System.Linq;
+using System.Threading;
+using System.Web;
+using System.Text.RegularExpressions;
+
+
+namespace SymptoCareAPI.Services
+{
+    public class GeminiService
+    {
+        public static (string condition, int probability, string specialist, string suggestion) Analyze(string symptoms)
+        {
+            try
+            {
+                var apiKey = ConfigurationManager.AppSettings["GeminiKey"];
+
+                System.Diagnostics.Debug.WriteLine("API KEY: " + apiKey);
+
+                var client = new RestClient(
+                    $"https://generativelanguage.googleapis.com/v1/models/gemini-flash-latest:generateContent?key={apiKey}"
+                );
+
+                var request = new RestRequest("", Method.Post);
+                request.AddHeader("Content-Type", "application/json");
+
+                var body = new
+                {
+                    contents = new[]
+                    {
+                        new {
+                            parts = new[]
+                            {
+                                new {
+                                    text = $"User symptoms: {symptoms}. Return ONLY JSON format like this: {{ \"condition\":\"\", \"probability\": 0, \"specialist\": \"\", \"suggestion\":\"\" }}. Do not include explanation."
+                                }
+                            }
+                        }
+                    }
+                };
+
+                request.AddJsonBody(body);
+
+                RestResponse response = null;
+
+                // 🔁 RETRY LOGIC (IMPORTANT)
+                for (int i = 0; i < 3; i++)
+                {
+                    response = client.Execute(request);
+
+                    System.Diagnostics.Debug.WriteLine("TRY: " + (i + 1));
+                    System.Diagnostics.Debug.WriteLine("RAW RESPONSE:");
+                    System.Diagnostics.Debug.WriteLine(response.Content);
+
+                    if (response.Content != null && !response.Content.Contains("503"))
+                    {
+                        break; // success
+                    }
+
+                    Thread.Sleep(2000); // wait 2 sec
+                }
+
+                // ❌ Handle API busy
+                if (response.Content.Contains("503"))
+                {
+                    return ("Server Busy", 0, "Try Again", "AI service is busy. Please try again.");
+                }
+
+                if (string.IsNullOrEmpty(response.Content))
+                {
+                    return ("General Condition", 60, "General Physician", "Empty API response");
+                }
+
+                var json = JObject.Parse(response.Content);
+
+                var text = json["candidates"]?[0]?["content"]?["parts"]?[0]?["text"]?.ToString();
+
+                System.Diagnostics.Debug.WriteLine("AI TEXT:");
+                System.Diagnostics.Debug.WriteLine(text);
+
+                if (string.IsNullOrEmpty(text))
+                {
+                    return ("General Condition", 60, "General Physician", "No response from AI");
+                }
+
+                // 🧹 Clean markdown if present
+                text = text.Replace("```json", "").Replace("```", "").Trim();
+
+                // ✅ Parse JSON safely
+                var aiJson = JObject.Parse(text);
+
+                string condition = aiJson["condition"]?.ToString() ?? "Unknown";
+                int probability = aiJson["probability"] != null ? (int)aiJson["probability"] : 50;
+                string specialist = aiJson["specialist"]?.ToString() ?? "General Physician";
+                string suggestion = aiJson["suggestion"]?.ToString() ?? text;
+
+                return (condition, probability, specialist, suggestion);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("Gemini API failed");
+                System.Diagnostics.Debug.WriteLine(ex.Message);
+
+                return ("General Condition", 60, "General Physician", "API failed");
+            }
+        }
+    }
+}
+
+
+
+
+
+
+//using Newtonsoft.Json.Linq;
+//using RestSharp;
+//using System;
+//using System.Collections.Generic;
+//using System.Configuration;
+//using System.Linq;
+//using System.Web;
+//using System.Text.RegularExpressions;
+
+//namespace SymptoCareAPI.Services
+//{
+//    public class GeminiService
+//    {
+//        public static (string condition, int probability, string specialist, string suggestion) Analyze(string symptoms)
+//        {
+//            try
+//            {
+//                var apiKey = ConfigurationManager.AppSettings["GeminiKey"];
+
+//                System.Diagnostics.Debug.WriteLine("API KEY: " + apiKey);
+
+
+
+//                var client = new RestClient($"https://generativelanguage.googleapis.com/v1/models/gemini-2.0-flash:generateContent?key={apiKey}");
+//                var request = new RestRequest("", Method.Post);
+//                request.AddHeader("Content-Type", "application/json");
+
+//                var body = new
+//                {
+//                    contents = new[]
+//                    {
+//                        new {
+//                            parts = new[]
+//                            {
+//                                new {
+//                                    text = $"User symptoms: {symptoms}. Return STRICT JSON like this: {{ \"condition\":\"\", \"probability\": 0, \"specialist\": \"\", \"suggestion\":\"\" }}"
+//                                }
+//                            }
+//                        }
+//                    }
+//                };
+
+//                request.AddJsonBody(body);
+
+//                var response = client.Execute(request);
+
+//                System.Diagnostics.Debug.WriteLine("RAW RESPONSE:");
+//                System.Diagnostics.Debug.WriteLine(response.Content);
+
+
+
+//                if (string.IsNullOrEmpty(response.Content))
+//                {
+
+//                    return ("General Condition", 60, "General Physician", "Empty API response");
+//                }
+
+//                var json = JObject.Parse(response.Content);
+
+//                var text = json["candidates"]?[0]?["content"]?["parts"]?[0]?["text"]?.ToString();
+
+//                System.Diagnostics.Debug.WriteLine("AI TEXT:");
+
+//                System.Diagnostics.Debug.WriteLine(text);
+
+//                if (string.IsNullOrEmpty(text))
+//                {
+
+//                    return ("General Condition", 60, "General Physician", "No response from AI");
+//                }
+
+
+//                text = text.Replace("```json", "").Replace("```", "").Trim();
+
+//                var aiJson = JObject.Parse(text);
+
+
+//                string condition = aiJson["condition"]?.ToString();
+//                int probability = (int)aiJson["probability"];
+
+//                string specialist = aiJson["specialist"]?.ToString();
+//                string suggestion = aiJson["suggestion"]?.ToString();
+
+
+//                return (condition, probability, specialist, suggestion);
+
+//            }
+
+
+//            catch (Exception ex)
+//            {
+//                System.Diagnostics.Debug.WriteLine("Gemini API failed");
+
+//                System.Diagnostics.Debug.WriteLine(ex.Message);
+
+//                return ("General Condition", 60, "General Physician", "API failed");
+//            }
+//        }
+//    }
+//}
+
+
+
+
